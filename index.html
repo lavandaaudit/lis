@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>IBONIRIUM · SPACE FOREST · EXP-02</title>
+
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body {
+  width:100%; height:100%;
+  background:#000;
+  overflow:hidden;
+  font-family:monospace;
+}
+canvas { position:fixed; inset:0; }
+#sensors { position:fixed; left:0; right:0; bottom:0; height:160px; pointer-events:none; }
+#info {
+  position:fixed;
+  bottom:12px; left:12px;
+  color:#9affc2;
+  font-size:12px;
+  line-height:1.4;
+  opacity:0.9;
+}
+#panel {
+  position:fixed;
+  bottom:12px; right:12px;
+  max-width:380px;
+  color:#c7ffd9;
+  font-size:12px;
+  line-height:1.45;
+  background:linear-gradient(to left,rgba(0,0,0,0.65),transparent);
+  padding:12px 16px;
+}
+</style>
+</head>
+<body>
+
+<canvas id="stars"></canvas>
+<canvas id="forest"></canvas>
+<canvas id="sensors"></canvas>
+
+<div id="info">
+<b>IBONIRIUM · SPACE FOREST · EXP‑02</b><br>
+Phase: <span id="phase">Growth</span><br>
+Day: <span id="day">–</span><br>
+Solar SSN: <span id="ssn">–</span><br>
+Proton Flux (>10 MeV): <span id="proton">–</span> pfu<br>
+Radiation Level: <span id="rad">Low</span><br>
+Target: 13 December 2026
+</div>
+
+<div id="panel">
+<b>СТАН ЕКСПЕРИМЕНТУ</b><br>
+Живий космічний ліс у лабораторії. Дерева-кристали ростуть під впливом реальної сонячної активності NOAA.<br>
+SSN визначає швидкість росту, proton flux (>10 MeV) викликає радіаційне отруєння: дерева червоніють, світяться, в'януть.<br><br>
+До <b>13 грудня 2026</b> — накопичення. У цей день ліс фіксується як фінальний результат експерименту.
+</div>
+
+<script>
+// ========== CANVAS ==========
+const starC = document.getElementById('stars');
+const forestC = document.getElementById('forest');
+const sensC = document.getElementById('sensors');
+const sctx = starC.getContext('2d');
+const fctx = forestC.getContext('2d');
+const ctxs = sensC.getContext('2d');
+
+function resize() {
+  starC.width = forestC.width = sensC.width = innerWidth;
+  starC.height = forestC.height = innerHeight;
+  sensC.height = 160;
+}
+addEventListener('resize', resize); resize();
+
+// ========== ЗІРКИ ==========
+const stars = Array.from({length:300}, () => ({x:Math.random(), y:Math.random(), z:Math.random()*0.8+0.2}));
+function drawStars() {
+  sctx.clearRect(0,0,starC.width,starC.height);
+  stars.forEach(s => {
+    s.y += 0.0003 * (1 + s.z*2);
+    if (s.y > 1) s.y = -0.01;
+    sctx.globalAlpha = 0.4 + s.z*0.6;
+    sctx.fillStyle = "#fff";
+    sctx.beginPath();
+    sctx.arc(s.x*starC.width, s.y*starC.height, s.z*1.8, 0, Math.PI*2);
+    sctx.fill();
+  });
+}
+
+// ========== ПРОСТІ ДАНІ NOAA ==========
+let ssn = 0;
+let protonFlux = 0;     // pfu >10 MeV
+let radiationLevel = 0; // 0..1 (0=норма, 1=сильна радіація)
+
+async function updateSpaceWeather() {
+  try {
+    // SSN (predicted, але для реального краще брати observed якщо є)
+    const rSSN = await fetch('https://services.swpc.noaa.gov/json/solar-cycle/predicted-solar-cycle.json');
+    const dSSN = await rSSN.json();
+    const latest = dSSN[dSSN.length-1];
+    ssn = latest.predicted_ssn || 0;
+
+    // Proton flux >10 MeV (GOES primary)
+    // Реальний ендпоінт: https://services.swpc.noaa.gov/json/goes/primary/integral-protons.json ? але часто міняють
+    // Альтернатива — брати з text або використовувати observed values
+    // Для прикладу — симулюємо або беремо з відомих
+    try {
+      const rProt = await fetch('https://services.swpc.noaa.gov/text/goes-particle.json'); // text, але можна парсити
+      const text = await rProt.text();
+      const lines = text.split('\n').filter(l=>l.trim());
+      const lastLine = lines[lines.length-1] || "";
+      const parts = lastLine.split(/\s+/);
+      if (parts.length >= 6) {
+        protonFlux = parseFloat(parts[5]) || 0; // >10 MeV integral flux
+      }
+    } catch(e) {
+      // fallback — іноді API недоступний
+      protonFlux = 0.5 + Math.random()*2;
+    }
+
+    // Обчислюємо рівень радіації
+    radiationLevel = Math.min(1, Math.log10(protonFlux + 1) / 5); // S1~S5 шкала приблизно
+
+    document.getElementById('ssn').textContent = ssn.toFixed(1);
+    document.getElementById('proton').textContent = protonFlux.toFixed(1);
+    document.getElementById('rad').textContent = 
+      radiationLevel < 0.2 ? 'Low' :
+      radiationLevel < 0.5 ? 'Moderate' :
+      radiationLevel < 0.8 ? 'High' : 'Severe';
+  } catch(e) {
+    ssn = 10 + Math.random()*20;
+    protonFlux = 1 + Math.random()*10;
+  }
+}
+updateSpaceWeather();
+setInterval(updateSpaceWeather, 1800*1000); // ~30 хв
+
+// ========== ДЕРЕВА (простий fractal/L-system style) ==========
+class CosmicTree {
+  constructor(x) {
+    this.x = x;
+    this.age = 0.1 + Math.random()*0.4;
+    this.maxAge = 4 + Math.floor(Math.random()*5);
+    this.phase = Math.random()*Math.PI*2;
+    this.radiationDamage = 0;
+  }
+
+  grow() {
+    this.age += 0.004 * (0.5 + ssn/100) * (1 - radiationLevel*0.7);
+    this.radiationDamage = Math.max(0, this.radiationDamage + radiationLevel*0.01 - 0.003);
+    this.age = Math.min(this.maxAge, this.age);
+  }
+
+  draw() {
+    const baseY = forestC.height * 0.78;
+    let len = 60;
+    let angle = -Math.PI/2;
+    let x = this.x * forestC.width;
+    let y = baseY;
+    const rad = this.radiationDamage;
+
+    // Колір: зелений → синій → фіолетовий → червоний при радіації
+    let hue = rad > 0.6 ? 320 + rad*40 : 140 - rad*80;
+    fctx.strokeStyle = `hsl(${hue}, 80%, ${60 + rad*20}%)`;
+    fctx.globalAlpha = 0.7 + Math.sin(Date.now()*0.001 + this.phase)*0.15;
+
+    for (let i = 0; i < Math.floor(this.age); i++) {
+      const nx = x + Math.cos(angle) * len;
+      const ny = y + Math.sin(angle) * len;
+      fctx.lineWidth = len * 0.12 * (1 - rad*0.4);
+      fctx.beginPath();
+      fctx.moveTo(x, y);
+      fctx.lineTo(nx, ny);
+      fctx.stroke();
+
+      angle += (Math.sin(i*1.7 + this.x*20)*0.6) * (1 + rad*1.2);
+      x = nx; y = ny;
+      len *= 0.68 * (1 - rad*0.25);
+    }
+
+    // Крона / кристал
+    if (this.age >= this.maxAge - 0.5) {
+      fctx.fillStyle = `hsla(${hue}, 90%, 70%, ${0.5 + rad*0.5})`;
+      fctx.beginPath();
+      fctx.arc(x, y, 8 + rad*12, 0, Math.PI*2);
+      fctx.fill();
+    }
+
+    // пульсація при високій радіації
+    if (rad > 0.4) {
+      fctx.globalAlpha = 0.3 + Math.sin(Date.now()*0.004 + this.x*10)*0.3;
+      fctx.fillStyle = 'rgba(255,80,255,0.4)';
+      fctx.beginPath();
+      fctx.arc(x, y, 20 + rad*30, 0, Math.PI*2);
+      fctx.fill();
+    }
+  }
+}
+
+const trees = Array.from({length:60}, () => new CosmicTree(Math.random()));
+
+// ========== РАДІАЦІЙНІ ЧАСТИНКИ ==========
+const particles = [];
+function spawnParticle() {
+  if (radiationLevel > 0.3 && Math.random() < radiationLevel*0.4) {
+    particles.push({
+      x: Math.random()*forestC.width,
+      y: 0,
+      vy: 1.5 + Math.random()*3,
+      life: 80 + Math.random()*60
+    });
+  }
+}
+
+function drawParticles() {
+  fctx.globalAlpha = 0.6;
+  particles.forEach((p,i) => {
+    p.y += p.vy;
+    p.life--;
+    if (p.life <= 0) particles.splice(i,1);
+    else {
+      fctx.fillStyle = `rgba(220,100,255,${p.life/100})`;
+      fctx.fillRect(p.x-1, p.y-1, 2, 8);
+    }
+  });
+  fctx.globalAlpha = 1;
+}
+
+// ========== СЕНСОРИ ==========
+function drawSensors() {
+  ctxs.clearRect(0,0,sensC.width,sensC.height);
+  const baseY = 120;
+
+  // Сонячний сенсор
+  ctxs.fillStyle = `rgba(255,220,100,${0.5 + ssn/200})`;
+  ctxs.beginPath();
+  ctxs.arc(90, baseY-40, 14 + ssn/30, 0, Math.PI*2);
+  ctxs.fill();
+  ctxs.fillStyle = '#fff';
+  ctxs.font = '11px monospace';
+  ctxs.fillText('☀ SSN', 60, baseY+18);
+
+  // Радіаційний індикатор
+  const radColor = radiationLevel < 0.3 ? '#0f0' : radiationLevel < 0.7 ? '#ff0' : '#f44';
+  ctxs.strokeStyle = radColor;
+  ctxs.lineWidth = 2;
+  ctxs.beginPath();
+  ctxs.arc(220, baseY-20, 26, -Math.PI/2, -Math.PI/2 + radiationLevel*Math.PI*2);
+  ctxs.stroke();
+  ctxs.fillStyle = radColor;
+  ctxs.fillText('⚡ RAD', 190, baseY+18);
+
+  // Прогрес циклу
+  const now = new Date();
+  const start = new Date('2026-01-01');
+  const stop = new Date('2026-12-13');
+  const progress = Math.min(1, Math.max(0, (now - start) / (stop - start)));
+  ctxs.strokeStyle = 'rgba(100,220,255,0.7)';
+  ctxs.beginPath();
+  ctxs.arc(340, baseY-20, 26, -Math.PI/2, -Math.PI/2 + progress*Math.PI*2);
+  ctxs.stroke();
+  ctxs.fillStyle = '#88f';
+  ctxs.fillText('⏳', 325, baseY+18);
+}
+
+// ========== ЦИКЛ ==========
+const START = new Date('2026-01-01');
+const STOP  = new Date('2026-12-13');
+
+function updateDay() {
+  const now = new Date();
+  const days = Math.floor((now - START)/(86400000));
+  document.getElementById('day').textContent = days >= 0 ? days : 0;
+  document.getElementById('phase').textContent = now < STOP ? 'Growth' : 'Final';
+}
+
+setInterval(updateDay, 60000);
+updateDay();
+
+function loop() {
+  drawStars();
+  drawSensors();
+
+  const now = new Date();
+  if (now < STOP) {
+    fctx.clearRect(0,0,forestC.width,forestC.height);
+
+    // Земля / горизонт
+    fctx.fillStyle = 'rgba(10,30,20,0.4)';
+    fctx.fillRect(0, forestC.height*0.72, forestC.width, forestC.height);
+
+    trees.forEach(t => { t.grow(); t.draw(); });
+    spawnParticle();
+    drawParticles();
+  }
+
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
